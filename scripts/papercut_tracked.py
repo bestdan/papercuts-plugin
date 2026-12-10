@@ -32,11 +32,13 @@ here, as a code block -- and so, in a PR body, none of these lines would):
 Ids are read from the label's own line and, when that line holds nothing
 after the label, from the bullet lines under it. Blank lines may come before
 the first bullet. Only bullets at the first bullet's indent are read: a
-deeper bullet is a note about its parent, and a deeper non-bullet line
-continues a wrapped bullet; neither is read, and the list goes on. The list
-ends at a blank line, a non-bullet line at or above the bullets' indent, a
-bullet shallower than the first, a fence or an HTML comment at most three
-spaces in (one indented further is a wrapped bullet's continuation).
+deeper bullet is a note about its parent, and a non-bullet line indented to
+the bullet's text continues a wrapped bullet; neither is read, and the list
+goes on. The list ends at a blank line, a non-bullet line indented short of
+the bullet's text (markdown may start a heading or quote there), a bullet
+shallower than the first, or a fence or an HTML comment at most three
+spaces in (one indented to the bullet's text is a wrapped bullet's
+continuation).
 
 The list must sit where markdown would put it. Under a bulleted label, its
 first bullet sits deeper than the label's own marker (a bullet at the
@@ -118,6 +120,7 @@ PAPERCUTS_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+(.*)$")
+BULLET_MARKER_RE = re.compile(r"^([ \t]*[-*+])([ \t]+)")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 COMMENT_RE = re.compile(r"^ {0,3}<!--")
 OPEN_ID_RE = re.compile(r"^pc_([0-9a-f]{8})")
@@ -321,6 +324,17 @@ def _width(line):
     return len(expanded) - len(expanded.lstrip())
 
 
+def _text_col(line):
+    """The column a bullet line's text starts at, as CommonMark sets a list
+    item's content column: after the marker and the spaces following it, or
+    one column past the marker when five or more spaces follow (the text is
+    then indented code inside the item)."""
+    match = BULLET_MARKER_RE.match(line)
+    marker_end = len(match.group(1).expandtabs(4))
+    gap = len((match.group(1) + match.group(2)).expandtabs(4)) - marker_end
+    return marker_end + (1 if gap >= 5 else gap)
+
+
 def declared_papercuts(body):
     """The declared text of a PR body, joined -- the only part of a PR body
     the index reads: what follows each `Papercuts:` label outside a fenced
@@ -347,6 +361,9 @@ def declared_papercuts(body):
     # list_floor (the label's marker, or -1 for a plain label) and less than
     # list_ceiling (four columns past the label's text: indented code).
     list_floor = list_ceiling = 0
+    # The column the last list bullet's text starts at: a wrapped line
+    # continues that bullet only when indented at least this far.
+    text_col = 0
     for line in (body or "").splitlines():
         if comment:
             comment = "-->" not in line
@@ -367,7 +384,13 @@ def declared_papercuts(body):
             under = None
             continue
         if under == "list" and line.strip() and not BULLET_RE.match(line) and _width(line) > list_indent:
-            continue  # a wrapped bullet's continuation: not read, the list goes on
+            # Indented to the last bullet's text, the line continues that
+            # bullet: not read, the list goes on. Short of it, markdown may
+            # end the list there (a heading, a quote), so end it, and read
+            # nothing from the line either way.
+            if _width(line) < text_col:
+                under = None
+            continue
         label = PAPERCUTS_LINE_RE.match(line)
         if label:
             rest = label.group("rest")
@@ -391,6 +414,7 @@ def declared_papercuts(body):
                     under, list_indent = "list", indent
                 if indent == list_indent:
                     declared.append(bullet.group(2))
+                    text_col = _text_col(line)
                 elif indent < list_indent:
                     under = None
             elif not line.strip() and under == "await":
