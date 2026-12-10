@@ -139,6 +139,28 @@ script with a test.
    issues carry. No search API call is made, so there is no rate limit to
    manage; the manifest records the listing call count.
 
+   It also lists every **merged** pull request in the same repos and reads
+   one part of its body: lines that start with `Papercuts:`. A PR opened
+   straight from a cluster, with no tracking issue, is tracked this way: the
+   session that opens it writes a line such as `Papercuts: pc_<id>, pc_<id>`
+   into the PR body. The label may be bulleted or bold (`- **Papercuts:**`),
+   and a bare label may carry its ids as the bullet list under it, the layout
+   filed issues use for their source papercuts; the accepted forms are listed
+   in `papercut_tracked.py`'s docstring. A label inside a code block, fenced
+   or indented, is an example, not a declaration, and is not read; nor is a
+   nested sub-bullet under the list. Those entries carry `kind: pull_request` and
+   `state: MERGED`; issue entries carry `kind: issue`. Consumers that ask "is
+   this id on an open issue?" filter on `state == "OPEN"`, so a merged-PR entry
+   never counts as one.
+
+   An issue's whole text is grepped, but a PR's is not, because a PR body
+   quotes ids for reasons other than fixing them: an example in a tooling PR,
+   or a "not resolved by this PR" note. The first run against the real repos
+   (December 2026) matched eight merged PRs on a whole-body grep, every one an
+   incidental mention, and three of them would have been resolved `fixed`.
+   The marker is a body line, not a commit trailer, because the index reads PR
+   bodies and a squash merge rewrites the commit message.
+
 The index is the seam that makes routing safe. An issue routed to any registered
 owner stays visible to every later run, which is what lets §4.3 drop the
 resolution-on-transfer rule.
@@ -280,6 +302,12 @@ fixes merged because this step was left to a human.
 - Closed, but every id it carries is also on an **open** issue → skipped. That
   is a rerouted source (§6), not a fix, and it must not report itself every
   week.
+- A **merged PR** that declares ids on a `Papercuts:` line → `papercut-resolve.sh <id> fixed
+  <pr-url>` for each, with no closer query: the merge is the evidence. An id an
+  open issue also carries is skipped, because that issue still tracks it and a
+  PR that fixes part of it must not close the record. Closed issues are walked
+  first, so an id named both in a tracking issue and in the PR that closed it
+  is resolved once, against the issue's closer.
 
 Then, on the default profile only, `papercut-flush.sh --force` publishes the
 resolutions, and its confirmation line is the evidence the run summary quotes.

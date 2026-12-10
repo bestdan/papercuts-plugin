@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Resolve papercuts whose tracking issue was closed by a merged pull request.
+"""Resolve papercuts whose tracking issue was closed by a merged pull request,
+or that a merged pull request declares on a `Papercuts:` line.
 
 dev_docs/designs/2026-09-07-triage-and-route.md §4.4 describes this step.
 Default is a dry run that prints the plan; `--apply` performs the resolve
@@ -8,8 +9,9 @@ and flush calls and writes the run manifest.
 Input:
   --tracked   The tracked index, `papercut_tracked.py`: {prefix: [entry]},
               each entry carrying `url`, `repo`, `number`, `state`,
-              `state_reason` and `full_id`. Entries are grouped by issue
-              `url`; an issue's ids are the `full_id`s of its entries.
+              `state_reason`, `full_id` and `kind` ("issue", the default
+              when absent, or "pull_request"). Entries are grouped by
+              `url`; a carrier's ids are the `full_id`s of its entries.
               Resolves use `full_id` -- papercut-resolve.sh rejects a prefix.
 
 Per CLOSED issue in the index:
@@ -27,6 +29,25 @@ Per CLOSED issue in the index:
               (`not planned`, or `completed` by hand). Recorded under
               `closed_without_evidence` for the attended skill. `completed`
               is a claim, not evidence.
+
+Per MERGED pull request in the index -- a PR opened with no tracking
+issue, whose body declares its papercuts under a `Papercuts:` label (the
+tracked index lists only merged PRs, and reads only that declaration: the
+label's line and, under a bare label, its bullet list):
+
+  evidence    The merge itself. Each id it carries is resolved with
+              `papercut-resolve.sh <id> fixed <pr-url>`, refusals handled as
+              above, and recorded with the PR's url as both `issue` and
+              `fix_url`. No closer query is made.
+  still open  An id that an OPEN issue in the index also carries is skipped
+              with a plan line and not resolved: the open issue still tracks
+              it, and resolves it when it closes. A PR that only partly fixes
+              a tracked papercut must not close the ledger record.
+
+Closed issues are walked first, then merged PRs. An id one carrier already
+resolved (or planned) in this run is skipped by the next with a plan line, so
+a session that lists its ids in both a tracking issue and the PR that closes
+it resolves each once.
 
 The closer is read with one GraphQL call per closed issue:
 
@@ -116,14 +137,16 @@ def _tail(text, n=20):
 
 
 def issues_from_index(index):
-    """Group index entries by issue url: {url: {repo, number, state,
-    state_reason, ids}}, ids sorted."""
+    """Group index entries by carrier url: {url: {kind, repo, number, state,
+    state_reason, ids}}, ids sorted. `kind` defaults to "issue" for an index
+    written before pull requests were indexed."""
     issues = {}
     for entries in index.values():
         for e in entries:
             issue = issues.setdefault(
                 e["url"],
                 {
+                    "kind": e.get("kind", "issue"),
                     "url": e["url"],
                     "repo": e["repo"],
                     "number": e["number"],
@@ -239,13 +262,34 @@ def write_manifest(run_date, resolved, skipped, closed_without_evidence, flush_l
 
 def cmd_plan(index, apply):
     run_date = datetime.date.today().isoformat()
-    issues = issues_from_index(index)
+    carriers = issues_from_index(index)
+    issues = {url: c for url, c in carriers.items() if c["kind"] == "issue"}
     open_ids = {pid for issue in issues.values() if issue["state"] == "OPEN" for pid in issue["ids"]}
     closed = sorted((i for i in issues.values() if i["state"] == "CLOSED"), key=lambda i: (i["repo"], i["number"]))
+    merged_prs = sorted(
+        (c for c in carriers.values() if c["kind"] == "pull_request" and c["state"] == "MERGED"),
+        key=lambda c: (c["repo"], c["number"]),
+    )
 
     resolved = []
     skipped = []
     closed_without_evidence = []
+    handled = set()
+
+    def resolve_ids(ids, carrier_url, pr):
+        for pid in ids:
+            if pid in handled:
+                print(f"skip         already handled this run {pid}  {carrier_url}")
+                continue
+            handled.add(pid)
+            outcome = resolve(pid, pr) if apply else "planned"
+            if outcome == "already":
+                skipped.append({"id": pid, "issue": carrier_url, "reason": "already resolved"})
+                print(f"skip         already resolved {pid}  {carrier_url}")
+                continue
+            if outcome == "resolved":
+                resolved.append({"id": pid, "issue": carrier_url, "fix_url": pr})
+            print(f"resolve      {pid} fixed {pr}  {carrier_url}")
 
     for issue in closed:
         url = issue["url"]
@@ -255,20 +299,21 @@ def cmd_plan(index, apply):
 
         closer = read_closer(issue["repo"], issue["number"])
         if closer and closer["type"] == "PullRequest" and closer["merged"]:
-            pr = closer["url"]
-            for pid in issue["ids"]:
-                outcome = resolve(pid, pr) if apply else "planned"
-                if outcome == "already":
-                    skipped.append({"id": pid, "issue": url, "reason": "already resolved"})
-                    print(f"skip         already resolved {pid}  {url}")
-                    continue
-                if outcome == "resolved":
-                    resolved.append({"id": pid, "issue": url, "fix_url": pr})
-                print(f"resolve      {pid} fixed {pr}  {url}")
+            resolve_ids(issue["ids"], url, closer["url"])
         else:
             closer_type = closer["type"] if closer else None
             closed_without_evidence.append({"url": url, "state_reason": issue["state_reason"], "closer": closer_type})
             print(f"no-evidence  {url}  state_reason={issue['state_reason']} closer={closer_type}")
+
+    for pr in merged_prs:
+        url = pr["url"]
+        ids = []
+        for pid in pr["ids"]:
+            if pid in open_ids and pid not in handled:
+                print(f"skip         still open {pid}  {url}  (an open issue carries it)")
+            else:
+                ids.append(pid)
+        resolve_ids(ids, url, url)
 
     profile = detect_profile()
     if profile != "default":
@@ -294,7 +339,7 @@ def main():
         print(f"papercut_fixed.py: Python 3.11 or newer is required; this python3 is {found}", file=sys.stderr)
         return 2
 
-    parser = argparse.ArgumentParser(description="Resolve papercuts whose tracking issue a merged PR closed.")
+    parser = argparse.ArgumentParser(description="Resolve papercuts whose tracking issue a merged PR closed, or that a merged PR declares.")
     parser.add_argument("--tracked", required=True, metavar="FILE", help="tracked index JSON file")
     parser.add_argument("--apply", action="store_true", help="resolve, flush, and write the manifest")
     args = parser.parse_args()
