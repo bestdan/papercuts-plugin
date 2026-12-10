@@ -31,8 +31,9 @@ Per CLOSED issue in the index:
               is a claim, not evidence.
 
 Per MERGED pull request in the index -- a PR opened with no tracking
-issue, whose body declares its papercuts on a `Papercuts:` line (the tracked
-index lists only merged PRs, and reads only that line of their bodies):
+issue, whose body declares its papercuts under a `Papercuts:` label (the
+tracked index lists only merged PRs, and reads only that declaration: the
+label's line and, under a bare label, its bullet list):
 
   evidence    The merge itself. Each id it carries is resolved with
               `papercut-resolve.sh <id> fixed <pr-url>`, refusals handled as

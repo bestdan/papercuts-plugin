@@ -33,7 +33,11 @@ Ids are read from the label's own line and, when that line holds nothing
 after the label, from the bullet lines under it: blank lines may come before
 the first bullet, and the list ends at the first line that is not a bullet.
 Only bullets at the first bullet's indent are read: a nested sub-bullet is a
-note about its parent, not a declaration. Nothing else in the body is read,
+note about its parent, not a declaration. The list must sit where markdown
+would put it: under a bulleted label, deeper than the label's own marker (a
+bullet at the marker's indent is the next item of the outer list); and
+fewer than four columns past the label's text (four or more is indented
+code). Nothing else in the body is read,
 nor any comment, and a label inside a code block -- fenced (``` or ~~~) or
 indented four or more spaces -- is not a declaration; it is an example. An
 issue's whole text is grepped because an
@@ -101,7 +105,7 @@ import sys
 
 PREFIX_RE = re.compile(r"pc_([0-9a-f]{8})")
 PAPERCUTS_LINE_RE = re.compile(
-    r"^ {0,3}(?:[-*+][ \t]+)?(?:\*\*|__)?papercuts(?:\*\*|__)?:(?:\*\*|__)?(.*)$",
+    r"^(?P<indent> {0,3})(?P<marker>[-*+][ \t]+)?(?:\*\*|__)?papercuts(?:\*\*|__)?:(?:\*\*|__)?(?P<rest>.*)$",
     re.IGNORECASE,
 )
 BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+(.*)$")
@@ -317,6 +321,10 @@ def declared_papercuts(body):
     # "list": inside the list under a bare label, at width list_indent.
     under = None
     list_indent = 0
+    # Under a bare label, its list's first bullet must be indented more than
+    # list_floor (the label's marker, or -1 for a plain label) and less than
+    # list_ceiling (four columns past the label's text: indented code).
+    list_floor = list_ceiling = 0
     for line in (body or "").splitlines():
         opener = FENCE_RE.match(line)
         if opener and opener.group(1)[0] == "`" and "`" in line[opener.end() :]:
@@ -331,15 +339,22 @@ def declared_papercuts(body):
             continue
         label = PAPERCUTS_LINE_RE.match(line)
         if label:
-            rest = label.group(1)
+            rest = label.group("rest")
             declared.append(rest)
             under = None if rest.strip() else "await"
+            marker = label.group("marker")
+            label_indent = len(label.group("indent"))
+            list_floor = label_indent if marker else -1
+            list_ceiling = label_indent + len((marker or "").expandtabs(4)) + 4
             continue
         if under is not None:
             bullet = BULLET_RE.match(line)
             if bullet:
                 indent = len(bullet.group(1).expandtabs(4))
                 if under == "await":
+                    if not list_floor < indent < list_ceiling:
+                        under = None
+                        continue
                     under, list_indent = "list", indent
                 if indent == list_indent:
                     declared.append(bullet.group(2))
