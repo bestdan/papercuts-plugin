@@ -35,7 +35,8 @@ the first bullet. Only bullets at the first bullet's indent are read: a
 deeper bullet is a note about its parent, and a deeper non-bullet line
 continues a wrapped bullet; neither is read, and the list goes on. The list
 ends at a blank line, a non-bullet line at or above the bullets' indent, a
-bullet shallower than the first, a fence or an HTML comment.
+bullet shallower than the first, a fence or an HTML comment at most three
+spaces in (one indented further is a wrapped bullet's continuation).
 
 The list must sit where markdown would put it. Under a bulleted label, its
 first bullet sits deeper than the label's own marker (a bullet at the
