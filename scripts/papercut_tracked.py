@@ -30,8 +30,8 @@ here, as a code block -- and so, in a PR body, none of these lines would):
     - pc_5678ef90
 
 Ids are read from the label's own line and, when that line holds nothing
-after the label, from the bullet lines under it. Blank lines may come before
-the first bullet. Only bullets at the first bullet's indent are read: a
+after the label, from the bullet lines under it. Blank lines and HTML
+comments may come before the first bullet. Only bullets at the first bullet's indent are read: a
 deeper bullet is a note about its parent, and a non-bullet line indented to
 the bullet's text continues a wrapped bullet; neither is read, and the list
 goes on. The list ends at a blank line, a non-bullet line indented short of
@@ -370,7 +370,11 @@ def declared_papercuts(body):
             continue
         if fence is None and COMMENT_RE.match(line):
             comment = "-->" not in line[line.index("<!--") + 4 :]
-            under = None
+            # Between a bare label and its first bullet, a comment (a
+            # template's guidance) is invisible and the label still waits;
+            # inside the list, it ends it.
+            if under != "await":
+                under = None
             continue
         opener = FENCE_RE.match(line)
         if opener and opener.group(1)[0] == "`" and "`" in line[opener.end() :]:
