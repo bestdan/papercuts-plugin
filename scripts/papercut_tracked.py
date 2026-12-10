@@ -31,15 +31,18 @@ here, as a code block -- and so, in a PR body, none of these lines would):
 
 Ids are read from the label's own line and, when that line holds nothing
 after the label, from the bullet lines under it: blank lines may come before
-the first bullet, and the list ends at the first line that is not a bullet.
-Only bullets at the first bullet's indent are read: a nested sub-bullet is a
+the first bullet, and the list ends at the first line that is not a bullet,
+except that a line indented deeper than the bullets continues a wrapped
+bullet: it is not read, and the list goes on. Only bullets at the first bullet's indent are read: a nested sub-bullet is a
 note about its parent, not a declaration. The list must sit where markdown
 would put it: under a bulleted label, deeper than the label's own marker (a
 bullet at the marker's indent is the next item of the outer list); and
 fewer than four columns past the label's text (four or more is indented
 code). Nothing else in the body is read,
 nor any comment, and a label inside a code block -- fenced (``` or ~~~) or
-indented four or more spaces -- is not a declaration; it is an example. An
+indented four or more spaces -- is not a declaration; it is an example. Nor
+is one inside an HTML comment (a block opening `<!--` at the start of a
+line, running to the line holding `-->`), which GitHub does not show. An
 issue's whole text is grepped because an
 issue exists to track its papercuts; a PR body quotes ids for every other
 reason too -- an example in a tooling PR, a "not resolved by this PR" note.
@@ -110,6 +113,7 @@ PAPERCUTS_LINE_RE = re.compile(
 )
 BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+(.*)$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+COMMENT_RE = re.compile(r"^ {0,3}<!--")
 OPEN_ID_RE = re.compile(r"^pc_([0-9a-f]{8})")
 
 QUERY = """\
@@ -314,9 +318,15 @@ def declared_papercuts(body):
     the same character, at least as long as the opener, with nothing after it.
     An unclosed fence runs to the end of the body, which errs toward not
     resolving. A line that starts with ``` but has another backtick after it
-    is an inline code span, not a fence, as CommonMark has it."""
+    is an inline code span, not a fence, as CommonMark has it.
+
+    An HTML comment block follows CommonMark too: it opens on a line starting
+    `<!--` (outside a fence) and closes on the first line holding `-->`, the
+    opening line included; nothing in it is read. An unclosed one, like an
+    unclosed fence, runs to the end of the body."""
     declared = []
     fence = None
+    comment = False
     # None: not under a label; "await": a bare label, its list not begun;
     # "list": inside the list under a bare label, at width list_indent.
     under = None
@@ -326,6 +336,13 @@ def declared_papercuts(body):
     # list_ceiling (four columns past the label's text: indented code).
     list_floor = list_ceiling = 0
     for line in (body or "").splitlines():
+        if comment:
+            comment = "-->" not in line
+            continue
+        if fence is None and COMMENT_RE.match(line):
+            comment = "-->" not in line[line.index("<!--") + 4 :]
+            under = None
+            continue
         opener = FENCE_RE.match(line)
         if opener and opener.group(1)[0] == "`" and "`" in line[opener.end() :]:
             opener = None
@@ -362,6 +379,8 @@ def declared_papercuts(body):
                     under = None
             elif not line.strip() and under == "await":
                 pass
+            elif under == "list" and line.strip() and len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) > list_indent:
+                pass  # a wrapped bullet's continuation: not read, the list goes on
             else:
                 under = None
     return "\n".join(declared)
