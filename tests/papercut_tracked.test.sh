@@ -175,6 +175,10 @@ id_u="pc_c1c1c1c1-0000-4000-8000-000000000015"
 id_v="pc_c2c2c2c2-0000-4000-8000-000000000016"
 id_w="pc_c3c3c3c3-0000-4000-8000-000000000017"
 id_x="pc_c4c4c4c4-0000-4000-8000-000000000018"
+id_y="pc_c5c5c5c5-0000-4000-8000-000000000019"
+id_z="pc_c6c6c6c6-0000-4000-8000-00000000001a"
+id_aa="pc_c7c7c7c7-0000-4000-8000-00000000001b"
+id_ab="pc_c8c8c8c8-0000-4000-8000-00000000001c"
 
 run_tracked() {
   # run_tracked <open-file-or-"-"> [extra args...] -- sets $out, $err, $rc
@@ -379,10 +383,10 @@ cat >"$fixtures/acme__zeta.json" <<EOF
 EOF
 cat >"$fixtures/acme__zeta__prs.json" <<EOF
 [
-  {"data": {"repository": {"pullRequests": {"totalCount": 18, "pageInfo": {"hasNextPage": true, "endCursor": "p1"}, "nodes": [
+  {"data": {"repository": {"pullRequests": {"totalCount": 21, "pageInfo": {"hasNextPage": true, "endCursor": "p1"}, "nodes": [
     {"number": 7, "url": "https://github.com/acme/zeta/pull/7", "title": "fix a", "body": "Summary.\n\nPapercuts: \`$id_a\`, pc_99999999", "labels": {"nodes": [{"name": "papercut"}]}}
   ]}}}},
-  {"data": {"repository": {"pullRequests": {"totalCount": 18, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
+  {"data": {"repository": {"pullRequests": {"totalCount": 21, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
     {"number": 8, "url": "https://github.com/acme/zeta/pull/8", "title": "fix b", "body": "  papercuts: pc_bbbbbbbb", "labels": {"nodes": []}},
     {"number": 9, "url": "https://github.com/acme/zeta/pull/9", "title": "tooling", "body": "Not resolved by this PR: $id_a. Example: pc_bbbbbbbb. Papercuts in prose: pc_bbbbbbbb", "labels": {"nodes": []}},
     {"number": 10, "url": "https://github.com/acme/zeta/pull/10", "title": "docs", "body": "Write it like this:\n\n\`\`\`\nPapercuts: $id_a\n\`\`\`\n\n~~~~\n~~~\nPapercuts: $id_b\n~~~~\n\nPapercuts: $id_f\n\n\`\`\`\nPapercuts: $id_a", "labels": {"nodes": []}},
@@ -399,7 +403,10 @@ cat >"$fixtures/acme__zeta__prs.json" <<EOF
     {"number": 21, "url": "https://github.com/acme/zeta/pull/21", "title": "shallower", "body": "Papercuts:\n  - $id_q\n- $id_r\n  - $id_s", "labels": {"nodes": []}},
     {"number": 22, "url": "https://github.com/acme/zeta/pull/22", "title": "three spaces", "body": "   Papercuts: $id_t", "labels": {"nodes": []}},
     {"number": 23, "url": "https://github.com/acme/zeta/pull/23", "title": "comment", "body": "<!-- template example\nPapercuts:\n- $id_u\n-->\n<!-- one line -->\nPapercuts: $id_v", "labels": {"nodes": []}},
-    {"number": 24, "url": "https://github.com/acme/zeta/pull/24", "title": "wrapped", "body": "Papercuts:\n- $id_w -- a long note that\n  wraps onto pc_b6b6b6b6\n- $id_x", "labels": {"nodes": []}}
+    {"number": 24, "url": "https://github.com/acme/zeta/pull/24", "title": "wrapped", "body": "Papercuts:\n- $id_w -- a long note that\n  wraps onto pc_b6b6b6b6\n- $id_x", "labels": {"nodes": []}},
+    {"number": 25, "url": "https://github.com/acme/zeta/pull/25", "title": "wrapped label", "body": "Papercuts:\n- $id_y -- see the\n  Papercuts: $id_z note", "labels": {"nodes": []}},
+    {"number": 26, "url": "https://github.com/acme/zeta/pull/26", "title": "indented plain", "body": "   Papercuts:\n\n    - $id_aa", "labels": {"nodes": []}},
+    {"number": 27, "url": "https://github.com/acme/zeta/pull/27", "title": "tab marker", "body": "  -\tPapercuts:\n        - $id_ab", "labels": {"nodes": []}}
   ]}}}}
 ]
 EOF
@@ -429,6 +436,10 @@ cat >"$open_zeta" <<EOF
 {"id": "$id_v"}
 {"id": "$id_w"}
 {"id": "$id_x"}
+{"id": "$id_y"}
+{"id": "$id_z"}
+{"id": "$id_aa"}
+{"id": "$id_ab"}
 EOF
 export PAPERCUT_OWNERS="$owners_zeta"
 run_tracked "$open_zeta"
@@ -461,6 +472,10 @@ assert_eq "case 13: a label after closed HTML comments is declared" "23" "$(jget
 assert_eq "case 13: a wrapped bullet keeps the list open" "24 24" \
   "$(jget "' '.join(str(e['number']) for k in ('pc_c3c3c3c3', 'pc_c4c4c4c4') for e in d['index'][k])")"
 assert_eq "case 13: a wrapped bullet's continuation line is not read" "absent" "$(jget "'absent' if 'pc_b6b6b6b6' not in d['index'] else 'present'")"
+assert_eq "case 13: a continuation line shaped like a label is not read" "25 absent" \
+  "$(jget "','.join(str(e['number']) for e in d['index']['pc_c5c5c5c5']) + ' ' + ('absent' if 'pc_c6c6c6c6' not in d['index'] else 'present')")"
+assert_eq "case 13: indented code under an indented plain label is not its list" "absent" "$(jget "'absent' if 'pc_c7c7c7c7' not in d['index'] else 'present'")"
+assert_eq "case 13: indented code under a tab-marked label is not its list" "absent" "$(jget "'absent' if 'pc_c8c8c8c8' not in d['index'] else 'present'")"
 assert_eq "case 13: an id not in the open set is not indexed" "absent" "$(jget "'absent' if 'pc_99999999' not in d['index'] else 'present'")"
 assert_eq "case 13: calls.pr_list is 1" "1" "$(jget "d['calls']['pr_list']")"
 assert_contains "case 13: the PR listing asks for merged PRs only" "$(cat "$call_log")" "states: [MERGED]"
@@ -468,13 +483,13 @@ assert_contains "case 13: the PR listing asks for merged PRs only" "$(cat "$call
 python3 - "$fixtures/acme__zeta__prs.json" <<'PY2'
 import json, sys
 doc = json.load(open(sys.argv[1]))
-doc[0]["data"]["repository"]["pullRequests"]["totalCount"] = 19
-doc[1]["data"]["repository"]["pullRequests"]["totalCount"] = 19
+doc[0]["data"]["repository"]["pullRequests"]["totalCount"] = 22
+doc[1]["data"]["repository"]["pullRequests"]["totalCount"] = 22
 json.dump(doc, open(sys.argv[1], "w"))
 PY2
 run_tracked "$open_zeta"
 assert_eq "case 13: PR totalCount mismatch: exit 1" "1" "$rc"
-assert_contains "case 13: PR mismatch names the repo and counts" "$err" "acme/zeta: collected 18 merged pull request(s) but totalCount is 19"
+assert_contains "case 13: PR mismatch names the repo and counts" "$err" "acme/zeta: collected 21 merged pull request(s) but totalCount is 22"
 
 # =====================================================================
 # Case 11: gh exits non-zero on graphql (no fixture present) -> exit 1.

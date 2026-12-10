@@ -30,15 +30,20 @@ here, as a code block -- and so, in a PR body, none of these lines would):
     - pc_5678ef90
 
 Ids are read from the label's own line and, when that line holds nothing
-after the label, from the bullet lines under it: blank lines may come before
-the first bullet, and the list ends at the first line that is not a bullet,
-except that a line indented deeper than the bullets continues a wrapped
-bullet: it is not read, and the list goes on. Only bullets at the first bullet's indent are read: a nested sub-bullet is a
-note about its parent, not a declaration. The list must sit where markdown
-would put it: under a bulleted label, deeper than the label's own marker (a
-bullet at the marker's indent is the next item of the outer list); and
-fewer than four columns past the label's text (four or more is indented
-code). Nothing else in the body is read,
+after the label, from the bullet lines under it. Blank lines may come before
+the first bullet. Only bullets at the first bullet's indent are read: a
+deeper bullet is a note about its parent, and a deeper non-bullet line
+continues a wrapped bullet; neither is read, and the list goes on. The list
+ends at a blank line, a non-bullet line at or above the bullets' indent, a
+bullet shallower than the first, a fence or an HTML comment.
+
+The list must sit where markdown would put it. Under a bulleted label, its
+first bullet sits deeper than the label's own marker (a bullet at the
+marker's indent is the next item of the outer list) and fewer than four
+columns past the label's text. Under a plain label, which opens no
+container, it sits at column 0 to 3 whatever the label's own indent. Four
+or more columns past either point is indented code. Nothing else in the
+body is read,
 nor any comment, and a label inside a code block -- fenced (``` or ~~~) or
 indented four or more spaces -- is not a declaration; it is an example. Nor
 is one inside an HTML comment (a block opening `<!--` at the start of a
@@ -309,6 +314,12 @@ def _extract_prefixes(text, open_prefixes):
     return {f"pc_{m}" for m in PREFIX_RE.findall(text or "")} & open_prefixes.keys()
 
 
+def _width(line):
+    """The column a line's text starts at, tabs expanded to stops of 4."""
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip())
+
+
 def declared_papercuts(body):
     """The declared text of a PR body, joined -- the only part of a PR body
     the index reads: what follows each `Papercuts:` label outside a fenced
@@ -354,15 +365,19 @@ def declared_papercuts(body):
             fence = opener.group(1)
             under = None
             continue
+        if under == "list" and line.strip() and not BULLET_RE.match(line) and _width(line) > list_indent:
+            continue  # a wrapped bullet's continuation: not read, the list goes on
         label = PAPERCUTS_LINE_RE.match(line)
         if label:
             rest = label.group("rest")
             declared.append(rest)
             under = None if rest.strip() else "await"
             marker = label.group("marker")
-            label_indent = len(label.group("indent"))
-            list_floor = label_indent if marker else -1
-            list_ceiling = label_indent + len((marker or "").expandtabs(4)) + 4
+            list_floor = len(label.group("indent")) if marker else -1
+            # A plain label opens no container, so its list's bullets sit at
+            # columns 0-3 whatever its own indent; a bulleted label's sit
+            # under its text. Tabs expand from the line's start.
+            list_ceiling = (len((label.group("indent") + marker).expandtabs(4)) if marker else 0) + 4
             continue
         if under is not None:
             bullet = BULLET_RE.match(line)
@@ -379,8 +394,6 @@ def declared_papercuts(body):
                     under = None
             elif not line.strip() and under == "await":
                 pass
-            elif under == "list" and line.strip() and len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) > list_indent:
-                pass  # a wrapped bullet's continuation: not read, the list goes on
             else:
                 under = None
     return "\n".join(declared)
