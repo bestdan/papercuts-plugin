@@ -16,9 +16,10 @@ papercut_fixed.py resolves it on, for a PR opened with no tracking issue. An
 open PR is not indexed; it is not evidence of a fix.
 
 A PR declares the papercuts it fixes under a `Papercuts:` label in its body,
-with ids full or 8-character. The label is matched in any case, after
-optional leading whitespace and an optional list marker (`-`, `*`, `+`), with
-optional bold or underline markup around it. These all count:
+with ids full or 8-character. The label is matched in any case, after at
+most three leading spaces and an optional list marker (`-`, `*`, `+`), with
+optional bold or underline markup around it. These all count (shown indented
+here, as a code block -- and so, in a PR body, none of these lines would):
 
     Papercuts: pc_1234abcd, pc_5678ef90
     - **Papercuts:** pc_1234abcd
@@ -31,8 +32,10 @@ optional bold or underline markup around it. These all count:
 Ids are read from the label's own line and, when that line holds nothing
 after the label, from the bullet lines under it: blank lines may come before
 the first bullet, and the list ends at the first line that is not a bullet.
-Nothing else in the body is read, nor any comment, and a label inside a
-fenced code block (``` or ~~~) is not a declaration -- it is an example. An
+Only bullets at the first bullet's indent are read: a nested sub-bullet is a
+note about its parent, not a declaration. Nothing else in the body is read,
+nor any comment, and a label inside a code block -- fenced (``` or ~~~) or
+indented four or more spaces -- is not a declaration; it is an example. An
 issue's whole text is grepped because an
 issue exists to track its papercuts; a PR body quotes ids for every other
 reason too -- an example in a tooling PR, a "not resolved by this PR" note.
@@ -98,10 +101,10 @@ import sys
 
 PREFIX_RE = re.compile(r"pc_([0-9a-f]{8})")
 PAPERCUTS_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?papercuts(?:\*\*|__)?:(?:\*\*|__)?(.*)$",
+    r"^ {0,3}(?:[-*+][ \t]+)?(?:\*\*|__)?papercuts(?:\*\*|__)?:(?:\*\*|__)?(.*)$",
     re.IGNORECASE,
 )
-BULLET_RE = re.compile(r"^[ \t]*[-*+][ \t]+(.*)$")
+BULLET_RE = re.compile(r"^([ \t]*)[-*+][ \t]+(.*)$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 OPEN_ID_RE = re.compile(r"^pc_([0-9a-f]{8})")
 
@@ -306,14 +309,18 @@ def declared_papercuts(body):
     Fences follow CommonMark's closing rule: a fence closes only on a line of
     the same character, at least as long as the opener, with nothing after it.
     An unclosed fence runs to the end of the body, which errs toward not
-    resolving."""
+    resolving. A line that starts with ``` but has another backtick after it
+    is an inline code span, not a fence, as CommonMark has it."""
     declared = []
     fence = None
     # None: not under a label; "await": a bare label, its list not begun;
-    # "list": inside the list under a bare label.
+    # "list": inside the list under a bare label, at width list_indent.
     under = None
+    list_indent = 0
     for line in (body or "").splitlines():
         opener = FENCE_RE.match(line)
+        if opener and opener.group(1)[0] == "`" and "`" in line[opener.end() :]:
+            opener = None
         if fence is not None:
             if opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence) and not line[opener.end() :].strip():
                 fence = None
@@ -331,8 +338,13 @@ def declared_papercuts(body):
         if under is not None:
             bullet = BULLET_RE.match(line)
             if bullet:
-                declared.append(bullet.group(1))
-                under = "list"
+                indent = len(bullet.group(1).expandtabs(4))
+                if under == "await":
+                    under, list_indent = "list", indent
+                if indent == list_indent:
+                    declared.append(bullet.group(2))
+                elif indent < list_indent:
+                    under = None
             elif not line.strip() and under == "await":
                 pass
             else:
