@@ -2,7 +2,8 @@
 # Tests for papercut_tracked.py — the tracked index across registered repos:
 # repo dedupe from the owners registry, body-vs-comment carrier matching
 # (body wins), the totalCount completeness assertion, the per-issue comment
-# overflow fetch, and the no-search-API contract.
+# overflow fetch, the no-search-API contract, and merged-PR bodies as
+# carriers.
 # Run:
 #   bash tests/papercut_tracked.test.sh
 
@@ -81,6 +82,7 @@ cat >"$stub_gh" <<'STUB'
 if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
   owner=""
   name=""
+  listing="issues"
   while [ $# -gt 0 ]; do
     case "$1" in
       -F)
@@ -90,9 +92,25 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
           name=*) name="${1#name=}" ;;
         esac
         ;;
+      -f)
+        shift
+        case "$1" in
+          query=*pullRequests*) listing="prs" ;;
+        esac
+        ;;
     esac
     shift
   done
+  if [ "$listing" = "prs" ]; then
+    # A repo with no PR fixture has merged no PRs.
+    fixture="$STUB_FIXTURES_DIR/${owner}__${name}__prs.json"
+    if [ -f "$fixture" ]; then
+      cat "$fixture"
+    else
+      echo '[{"data": {"repository": {"pullRequests": {"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}}}}]'
+    fi
+    exit 0
+  fi
   fixture="$STUB_FIXTURES_DIR/${owner}__${name}.json"
   if [ -f "$fixture" ]; then
     cat "$fixture"
@@ -225,6 +243,8 @@ assert_eq "case 9: dddddddd has no carrier and is absent from index" "absent" "$
 assert_eq "case 9: every entry carries full_id" "ok" "$(jget "'ok' if all(e.get('full_id') for entries in d['index'].values() for e in entries) else 'missing'")"
 
 assert_eq "case 8: calls.list equals number of distinct repos (2)" "2" "$(jget "d['calls']['list']")"
+assert_eq "case 8: calls.pr_list equals number of distinct repos (2)" "2" "$(jget "d['calls']['pr_list']")"
+assert_eq "main scenario: every issue entry is kind issue" "issue" "$(jget "','.join(sorted({e['kind'] for entries in d['index'].values() for e in entries}))")"
 assert_eq "main scenario: calls.comments is 0 (no overflow)" "0" "$(jget "d['calls']['comments']")"
 
 assert_eq "case 10: two pages in acme/ledger merged into 2 issues" "2" "$(jget "sum(1 for entries in d['index'].values() for e in entries if e['repo'] == 'acme/ledger')")"
@@ -310,6 +330,67 @@ assert_eq "case 6: overflow-only prefix is indexed" "1" "$(jget "len(d['index'][
 assert_eq "case 6: overflow entry source is comment" "comment" "$(jget "d['index']['pc_eeeeeeee'][0]['source']")"
 assert_eq "case 6: calls.comments is 1" "1" "$(jget "d['calls']['comments']")"
 assert_contains "case 6: call log shows the per-issue comments call" "$(cat "$call_log")" "repos/acme/epsilon/issues/1/comments"
+
+# =====================================================================
+# Case 13: merged PRs are carriers through a `Papercuts:` line in the body.
+# The PR listing asks for MERGED only; a declared id is indexed as kind
+# pull_request, state MERGED; an id the body only mentions in prose is not;
+# ids not in the open set are ignored; the marker is case-insensitive; a PR
+# totalCount mismatch fails the run like an issue one.
+# =====================================================================
+
+: >"$call_log"
+owners_zeta="$workdir/owners-zeta.toml"
+cat >"$owners_zeta" <<'EOF'
+[unowned]
+repo = "acme/zeta"
+EOF
+cat >"$fixtures/acme__zeta.json" <<EOF
+[
+  {"data": {"repository": {"issues": {"totalCount": 1, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
+    {"number": 1, "state": "OPEN", "stateReason": null, "url": "https://github.com/acme/zeta/issues/1", "title": "z1", "body": "tracks $id_b", "labels": {"nodes": []}, "comments": {"totalCount": 0, "nodes": []}}
+  ]}}}}
+]
+EOF
+cat >"$fixtures/acme__zeta__prs.json" <<EOF
+[
+  {"data": {"repository": {"pullRequests": {"totalCount": 3, "pageInfo": {"hasNextPage": true, "endCursor": "p1"}, "nodes": [
+    {"number": 7, "url": "https://github.com/acme/zeta/pull/7", "title": "fix a", "body": "Summary.\n\nPapercuts: \`$id_a\`, pc_99999999", "labels": {"nodes": [{"name": "papercut"}]}}
+  ]}}}},
+  {"data": {"repository": {"pullRequests": {"totalCount": 3, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
+    {"number": 8, "url": "https://github.com/acme/zeta/pull/8", "title": "fix b", "body": "  papercuts: pc_bbbbbbbb", "labels": {"nodes": []}},
+    {"number": 9, "url": "https://github.com/acme/zeta/pull/9", "title": "tooling", "body": "Not resolved by this PR: $id_a. Example: pc_bbbbbbbb. Papercuts in prose: pc_bbbbbbbb", "labels": {"nodes": []}}
+  ]}}}}
+]
+EOF
+open_zeta="$workdir/open-zeta.jsonl"
+cat >"$open_zeta" <<EOF
+{"id": "$id_a"}
+{"id": "$id_b"}
+EOF
+export PAPERCUT_OWNERS="$owners_zeta"
+run_tracked "$open_zeta"
+assert_eq "case 13: exit 0" "0" "$rc"
+assert_eq "case 13: a declared id is indexed as a merged pull request" "pull_request MERGED papercuts_line https://github.com/acme/zeta/pull/7 $id_a" \
+  "$(jget "' '.join(str(d['index']['pc_aaaaaaaa'][0][k]) for k in ('kind', 'state', 'source', 'url', 'full_id'))")"
+assert_eq "case 13: PR entry keeps its labels" "papercut" "$(jget "','.join(d['index']['pc_aaaaaaaa'][0]['labels'])")"
+assert_eq "case 13: an id on an issue and a lowercase-marker PR has both entries, by number" "issue:1:OPEN,pull_request:8:MERGED" \
+  "$(jget "','.join('%s:%s:%s' % (e['kind'], e['number'], e['state']) for e in d['index']['pc_bbbbbbbb'])")"
+assert_eq "case 13: ids a PR only mentions in prose are not indexed" "7" "$(jget "','.join(str(e['number']) for e in d['index']['pc_aaaaaaaa'])")"
+assert_eq "case 13: an id not in the open set is not indexed" "absent" "$(jget "'absent' if 'pc_99999999' not in d['index'] else 'present'")"
+assert_eq "case 13: calls.pr_list is 1" "1" "$(jget "d['calls']['pr_list']")"
+assert_contains "case 13: the PR listing asks for merged PRs only" "$(cat "$call_log")" "states: [MERGED]"
+
+python3 - "$fixtures/acme__zeta__prs.json" <<'PY2'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc[0]["data"]["repository"]["pullRequests"]["totalCount"] = 4
+doc[1]["data"]["repository"]["pullRequests"]["totalCount"] = 4
+json.dump(doc, open(sys.argv[1], "w"))
+PY2
+run_tracked "$open_zeta"
+assert_eq "case 13: PR totalCount mismatch: exit 1" "1" "$rc"
+assert_contains "case 13: PR mismatch names the repo and counts" "$err" "acme/zeta: collected 3 merged pull request(s) but totalCount is 4"
 
 # =====================================================================
 # Case 11: gh exits non-zero on graphql (no fixture present) -> exit 1.

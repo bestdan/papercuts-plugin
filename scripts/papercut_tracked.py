@@ -1,12 +1,29 @@
 #!/usr/bin/env python3
-"""Build the tracked index: which GitHub issues carry which open papercuts.
+"""Build the tracked index: which GitHub issues and merged PRs carry which
+open papercuts.
 
 For every repo in the owners registry, plus the unowned repo, this lists
-every issue in every state with its body and comments, through paged
-GraphQL, and greps the text locally for each open papercut's 8-character
-`pc_` id prefix. The result maps a prefix to every issue that carries it, in
-any state -- consumers filter on `state` themselves (see
-dev_docs/designs/2026-09-07-triage-and-route.md §4.4).
+every issue in every state with its body and comments, and every merged pull
+request with its body, through paged GraphQL, and greps the text locally for
+each open papercut's 8-character `pc_` id prefix. The result maps a prefix to
+every issue or merged PR that carries it -- consumers filter on `kind` and
+`state` themselves (see dev_docs/designs/2026-09-07-triage-and-route.md §4.4).
+
+Each entry's `kind` is "issue" or "pull_request". An issue's `state` is OPEN
+or CLOSED; a pull request's is always MERGED, because only merged PRs are
+listed: a merged PR that declares a papercut is the evidence
+papercut_fixed.py resolves it on, for a PR opened with no tracking issue. An
+open PR is not indexed; it is not evidence of a fix.
+
+A PR declares the papercuts it fixes on a `Papercuts:` line in its body --
+the line starts with `Papercuts:` (any case, leading whitespace allowed) and
+lists ids, full or 8-character, separated however the author likes. Only
+those lines are read, never the rest of the body and never comments. An
+issue's whole text is grepped because an issue exists to track its papercuts;
+a PR body quotes ids for every other reason too -- an example in a tooling
+PR, a "not resolved by this PR" note -- and the first run against the real
+repos found only such mentions, every one of which a full-body grep would
+have resolved as `fixed`.
 
 There is no search pass. A full listing already carries every prefix a
 consolidated id lives under (in a body or a comment), so there is nothing a
@@ -30,7 +47,10 @@ GraphQL listing call per distinct repo:
   <gh_cmd> api graphql --paginate --slurp \
       -F owner=<owner> -F name=<name> -f query=<QUERY>
 
-`--slurp` makes gh print one JSON array holding every page's response. The
+and one more, with PR_QUERY in place of QUERY, for the repo's merged pull
+requests.
+
+`--slurp` makes gh print one JSON array holding every page's response. Each
 query is paged on `pageInfo { hasNextPage endCursor }` through the
 $endCursor variable, which gh's own --paginate follows automatically. The
 collected node count is checked against `totalCount`: a mismatch is a hard
@@ -62,6 +82,7 @@ import subprocess
 import sys
 
 PREFIX_RE = re.compile(r"pc_([0-9a-f]{8})")
+PAPERCUTS_LINE_RE = re.compile(r"^[ \t]*papercuts:(.*)$", re.IGNORECASE | re.MULTILINE)
 OPEN_ID_RE = re.compile(r"^pc_([0-9a-f]{8})")
 
 QUERY = """\
@@ -79,6 +100,24 @@ query($owner: String!, $name: String!, $endCursor: String) {
         body
         labels(first: 100) { nodes { name } }
         comments(first: 100) { totalCount nodes { body } }
+      }
+    }
+  }
+}
+"""
+
+PR_QUERY = """\
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $endCursor, states: [MERGED]) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        url
+        title
+        body
+        labels(first: 100) { nodes { name } }
       }
     }
   }
@@ -189,11 +228,13 @@ def _parse_concatenated_json(text):
     return flat
 
 
-def list_repo_issues(owner, name):
-    """Run the paged GraphQL listing for one repo. Returns the list of issue
-    nodes. Raises TrackedError on a gh failure or a totalCount mismatch."""
+def _list_paged(owner, name, query, field, noun):
+    """Run one paged GraphQL listing and return its nodes. `field` is the
+    connection under `repository` (issues, pullRequests); `noun` names its
+    items in the totalCount error. Raises TrackedError on a gh failure or a
+    totalCount mismatch."""
     try:
-        stdout = _run_gh(["api", "graphql", "--paginate", "--slurp", "-F", f"owner={owner}", "-F", f"name={name}", "-f", f"query={QUERY}"])
+        stdout = _run_gh(["api", "graphql", "--paginate", "--slurp", "-F", f"owner={owner}", "-F", f"name={name}", "-f", f"query={query}"])
     except TrackedError as exc:
         raise TrackedError(f"{owner}/{name}: {exc}") from None
     pages = json.loads(stdout)
@@ -201,15 +242,25 @@ def list_repo_issues(owner, name):
     nodes = []
     total_count = None
     for page in pages:
-        issues = page["data"]["repository"]["issues"]
+        connection = page["data"]["repository"][field]
         if total_count is None:
-            total_count = issues["totalCount"]
-        nodes.extend(issues["nodes"])
+            total_count = connection["totalCount"]
+        nodes.extend(connection["nodes"])
 
     if total_count is not None and len(nodes) != total_count:
-        raise TrackedError(f"{owner}/{name}: collected {len(nodes)} issue(s) but totalCount is {total_count}")
+        raise TrackedError(f"{owner}/{name}: collected {len(nodes)} {noun}(s) but totalCount is {total_count}")
 
     return nodes
+
+
+def list_repo_issues(owner, name):
+    """Every issue in one repo, any state."""
+    return _list_paged(owner, name, QUERY, "issues", "issue")
+
+
+def list_repo_merged_prs(owner, name):
+    """Every merged pull request in one repo."""
+    return _list_paged(owner, name, PR_QUERY, "pullRequests", "merged pull request")
 
 
 def fetch_all_comments(owner, name, number):
@@ -227,12 +278,19 @@ def _extract_prefixes(text, open_prefixes):
     return {f"pc_{m}" for m in PREFIX_RE.findall(text or "")} & open_prefixes.keys()
 
 
+def declared_papercuts(body):
+    """The text of every `Papercuts:` line in a PR body, joined -- the only
+    part of a PR body the index reads."""
+    return "\n".join(PAPERCUTS_LINE_RE.findall(body or ""))
+
+
 def build_index(repos, open_prefixes):
     """Returns (index, calls) where index is {prefix: [entry, ...]} and calls
-    is {"list": n, "comments": n}."""
+    is {"list": n, "comments": n, "pr_list": n}."""
     raw_index = {}
     calls_list = 0
     calls_comments = 0
+    calls_pr_list = 0
 
     for repo in sorted(repos):
         owner, name = repo.split("/", 1)
@@ -260,6 +318,7 @@ def build_index(repos, open_prefixes):
 
             for prefix, source in [(p, "body") for p in body_hits] + [(p, "comment") for p in comment_hits]:
                 entry = {
+                    "kind": "issue",
                     "repo": repo,
                     "number": issue["number"],
                     "url": issue["url"],
@@ -271,11 +330,31 @@ def build_index(repos, open_prefixes):
                 }
                 raw_index.setdefault(prefix, []).append(entry)
 
+        prs = list_repo_merged_prs(owner, name)
+        calls_pr_list += 1
+
+        for pr in prs:
+            labels = [n["name"] for n in (pr.get("labels") or {}).get("nodes") or []]
+            for prefix in _extract_prefixes(declared_papercuts(pr.get("body")), open_prefixes):
+                raw_index.setdefault(prefix, []).append(
+                    {
+                        "kind": "pull_request",
+                        "repo": repo,
+                        "number": pr["number"],
+                        "url": pr["url"],
+                        "state": "MERGED",
+                        "state_reason": None,
+                        "labels": labels,
+                        "full_id": open_prefixes[prefix],
+                        "source": "papercuts_line",
+                    }
+                )
+
     for entries in raw_index.values():
         entries.sort(key=lambda e: (e["repo"], e["number"]))
 
     index = {prefix: raw_index[prefix] for prefix in sorted(raw_index)}
-    return index, {"list": calls_list, "comments": calls_comments}
+    return index, {"list": calls_list, "comments": calls_comments, "pr_list": calls_pr_list}
 
 
 def main():

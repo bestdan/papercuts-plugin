@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for papercut_fixed.py -- resolving papercuts whose tracking issue a
-# merged pull request closed.
+# merged pull request closed, or that a merged pull request names itself.
 # Run:
 #   bash tests/papercut_fixed.test.sh
 #
@@ -306,6 +306,62 @@ PAPERCUT_GH_CMD="bash -c 'echo \"{\\\"data\\\":{\\\"repository\\\":{\\\"issue\\\
 assert_eq "null issue: exit 1" "1" "$rc"
 assert_contains "null issue: unexpected output, naming the issue" "$err" "gh api graphql for acme/alpha#1: unexpected output"
 assert_not_contains "null issue: no traceback" "$err" "Traceback"
+
+# =====================================================================
+# Merged pull requests as carriers: a PR opened with no tracking issue.
+#   PR 11 merged, names h and i -- resolved with the PR's own url, no
+#         closer query
+#   PR 12 merged, names a (also on issue 1, which PR 933 closed) and j
+#         (also on open issue 13) -- a is resolved once, by issue 1, and j
+#         is left to its open issue
+# =====================================================================
+
+id_h="pc_12121212-0000-4000-8000-000000000008"
+id_i="pc_34343434-0000-4000-8000-000000000009"
+id_j="pc_56565656-0000-4000-8000-00000000000a"
+pr_tracked="$workdir/tracked-prs.json"
+python3 - "$pr_tracked" "$id_a" "$id_h" "$id_i" "$id_j" <<'PY2'
+import json, sys
+path, a, h, i, j = sys.argv[1:]
+
+def entry(kind, repo, number, state, reason, full_id):
+    seg = "pull" if kind == "pull_request" else "issues"
+    return {"kind": kind, "repo": repo, "number": number, "url": f"https://github.com/{repo}/{seg}/{number}",
+            "state": state, "state_reason": reason, "labels": [], "full_id": full_id, "source": "body"}
+
+index = {}
+for args in [("issue", "acme/alpha", 1, "CLOSED", "COMPLETED", a),
+             ("pull_request", "acme/alpha", 11, "MERGED", None, h), ("pull_request", "acme/alpha", 11, "MERGED", None, i),
+             ("pull_request", "acme/alpha", 12, "MERGED", None, a), ("pull_request", "acme/alpha", 12, "MERGED", None, j),
+             ("issue", "acme/alpha", 13, "OPEN", None, j)]:
+    index.setdefault(args[5][:11], []).append(entry(*args))
+json.dump({"index": index, "calls": {"list": 1, "comments": 0, "pr_list": 1}}, open(path, "w"))
+PY2
+pr11="https://github.com/acme/alpha/pull/11"
+pr12="https://github.com/acme/alpha/pull/12"
+
+rm -rf "$PAPERCUT_TRIAGE_DIR"
+: >"$call_log"
+run_fixed --tracked "$pr_tracked"
+assert_eq "PR dry run: exit 0" "0" "$rc"
+assert_contains "PR dry run: plans h with the PR's url" "$out" "resolve      $id_h fixed $pr11  $pr11"
+assert_contains "PR dry run: skips the id an open issue carries" "$out" "skip         still open $id_j  $pr12"
+assert_contains "PR dry run: skips the id issue 1 already handled" "$out" "skip         already handled this run $id_a  $pr12"
+
+: >"$call_log"
+run_fixed --tracked "$pr_tracked" --apply
+assert_eq "PR apply: exit 0" "0" "$rc"
+calls="$(cat "$call_log")"
+assert_contains "PR apply: resolves h with the PR url" "$calls" "resolve $id_h fixed $pr11"
+assert_contains "PR apply: resolves i with the PR url" "$calls" "resolve $id_i fixed $pr11"
+assert_contains "PR apply: a is resolved by issue 1's closer" "$calls" "resolve $id_a fixed $merged_pr_url"
+assert_eq "PR apply: a is resolved exactly once" "1" "$(grep -c "^resolve $id_a " "$call_log")"
+assert_not_contains "PR apply: the open issue's id is not resolved" "$calls" "resolve $id_j"
+assert_eq "PR apply: only issue 1's closer is queried" "1" "$(grep -c '^gh ' "$call_log")"
+assert_eq "manifest: PR resolutions carry the PR url as carrier and fix" "$pr11 $pr11" \
+  "$(mget "' '.join([[r['issue'], r['fix_url']] for r in d['resolved'] if r['id'] == '$id_h'][0])")"
+assert_eq "manifest: PR run resolves a, h, i" "$id_h,$id_i,$id_a" "$(mget "','.join(sorted(r['id'] for r in d['resolved']))")"
+assert_eq "manifest: nothing closed without evidence" "0" "$(mget "len(d['closed_without_evidence'])")"
 
 unset PAPERCUT_GH_CMD PAPERCUT_RESOLVE_CMD PAPERCUT_FLUSH_CMD PAPERCUT_DETECT_CMD PAPERCUT_TRIAGE_DIR
 
