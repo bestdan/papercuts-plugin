@@ -308,7 +308,7 @@ def cmd_plan(index, apply):
         url = pr["url"]
         ids = []
         for pid in pr["ids"]:
-            if pid in open_ids:
+            if pid in open_ids and pid not in handled:
                 print(f"skip         still open {pid}  {url}  (an open issue carries it)")
             else:
                 ids.append(pid)

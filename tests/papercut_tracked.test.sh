@@ -335,7 +335,11 @@ assert_contains "case 6: call log shows the per-issue comments call" "$(cat "$ca
 # Case 13: merged PRs are carriers through a `Papercuts:` line in the body.
 # The PR listing asks for MERGED only; a declared id is indexed as kind
 # pull_request, state MERGED; an id the body only mentions in prose is not;
-# ids not in the open set are ignored; the marker is case-insensitive; a PR
+# ids not in the open set are ignored; the marker is case-insensitive; a
+# `Papercuts:` line inside a fenced block (closed, closed only by a longer
+# fence, or never closed) is an example, not a declaration; a bulleted,
+# bold label counts; a bare label reads the bullet list under it, past a
+# blank line before the first bullet, and stops at the list's end; a PR
 # totalCount mismatch fails the run like an issue one.
 # =====================================================================
 
@@ -354,12 +358,15 @@ cat >"$fixtures/acme__zeta.json" <<EOF
 EOF
 cat >"$fixtures/acme__zeta__prs.json" <<EOF
 [
-  {"data": {"repository": {"pullRequests": {"totalCount": 3, "pageInfo": {"hasNextPage": true, "endCursor": "p1"}, "nodes": [
+  {"data": {"repository": {"pullRequests": {"totalCount": 6, "pageInfo": {"hasNextPage": true, "endCursor": "p1"}, "nodes": [
     {"number": 7, "url": "https://github.com/acme/zeta/pull/7", "title": "fix a", "body": "Summary.\n\nPapercuts: \`$id_a\`, pc_99999999", "labels": {"nodes": [{"name": "papercut"}]}}
   ]}}}},
-  {"data": {"repository": {"pullRequests": {"totalCount": 3, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
+  {"data": {"repository": {"pullRequests": {"totalCount": 6, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
     {"number": 8, "url": "https://github.com/acme/zeta/pull/8", "title": "fix b", "body": "  papercuts: pc_bbbbbbbb", "labels": {"nodes": []}},
-    {"number": 9, "url": "https://github.com/acme/zeta/pull/9", "title": "tooling", "body": "Not resolved by this PR: $id_a. Example: pc_bbbbbbbb. Papercuts in prose: pc_bbbbbbbb", "labels": {"nodes": []}}
+    {"number": 9, "url": "https://github.com/acme/zeta/pull/9", "title": "tooling", "body": "Not resolved by this PR: $id_a. Example: pc_bbbbbbbb. Papercuts in prose: pc_bbbbbbbb", "labels": {"nodes": []}},
+    {"number": 10, "url": "https://github.com/acme/zeta/pull/10", "title": "docs", "body": "Write it like this:\n\n\`\`\`\nPapercuts: $id_a\n\`\`\`\n\n~~~~\n~~~\nPapercuts: $id_b\n~~~~\n\n\`\`\`\nPapercuts: $id_a", "labels": {"nodes": []}},
+    {"number": 11, "url": "https://github.com/acme/zeta/pull/11", "title": "bold", "body": "- **Papercuts**: $id_c", "labels": {"nodes": []}},
+    {"number": 12, "url": "https://github.com/acme/zeta/pull/12", "title": "list", "body": "Fixes it.\n\n__Papercuts:__\n\n- \`$id_d\` -- the alpha widget breaks on save\n\n- $id_e after the list ended", "labels": {"nodes": []}}
   ]}}}}
 ]
 EOF
@@ -367,6 +374,9 @@ open_zeta="$workdir/open-zeta.jsonl"
 cat >"$open_zeta" <<EOF
 {"id": "$id_a"}
 {"id": "$id_b"}
+{"id": "$id_c"}
+{"id": "$id_d"}
+{"id": "$id_e"}
 EOF
 export PAPERCUT_OWNERS="$owners_zeta"
 run_tracked "$open_zeta"
@@ -374,9 +384,12 @@ assert_eq "case 13: exit 0" "0" "$rc"
 assert_eq "case 13: a declared id is indexed as a merged pull request" "pull_request MERGED papercuts_line https://github.com/acme/zeta/pull/7 $id_a" \
   "$(jget "' '.join(str(d['index']['pc_aaaaaaaa'][0][k]) for k in ('kind', 'state', 'source', 'url', 'full_id'))")"
 assert_eq "case 13: PR entry keeps its labels" "papercut" "$(jget "','.join(d['index']['pc_aaaaaaaa'][0]['labels'])")"
-assert_eq "case 13: an id on an issue and a lowercase-marker PR has both entries, by number" "issue:1:OPEN,pull_request:8:MERGED" \
+assert_eq "case 13: an id on an issue and a lowercase-marker PR has both entries, by number (no fenced PR 10)" "issue:1:OPEN,pull_request:8:MERGED" \
   "$(jget "','.join('%s:%s:%s' % (e['kind'], e['number'], e['state']) for e in d['index']['pc_bbbbbbbb'])")"
-assert_eq "case 13: ids a PR only mentions in prose are not indexed" "7" "$(jget "','.join(str(e['number']) for e in d['index']['pc_aaaaaaaa'])")"
+assert_eq "case 13: ids a PR only mentions in prose or in a fenced block are not indexed" "7" "$(jget "','.join(str(e['number']) for e in d['index']['pc_aaaaaaaa'])")"
+assert_eq "case 13: a bulleted, bold label declares its id" "11" "$(jget "','.join(str(e['number']) for e in d['index']['pc_cccccccc'])")"
+assert_eq "case 13: a bare label declares the bullet list under it" "12" "$(jget "','.join(str(e['number']) for e in d['index']['pc_dddddddd'])")"
+assert_eq "case 13: a bullet after the list has ended is not declared" "absent" "$(jget "'absent' if 'pc_eeeeeeee' not in d['index'] else 'present'")"
 assert_eq "case 13: an id not in the open set is not indexed" "absent" "$(jget "'absent' if 'pc_99999999' not in d['index'] else 'present'")"
 assert_eq "case 13: calls.pr_list is 1" "1" "$(jget "d['calls']['pr_list']")"
 assert_contains "case 13: the PR listing asks for merged PRs only" "$(cat "$call_log")" "states: [MERGED]"
@@ -384,13 +397,13 @@ assert_contains "case 13: the PR listing asks for merged PRs only" "$(cat "$call
 python3 - "$fixtures/acme__zeta__prs.json" <<'PY2'
 import json, sys
 doc = json.load(open(sys.argv[1]))
-doc[0]["data"]["repository"]["pullRequests"]["totalCount"] = 4
-doc[1]["data"]["repository"]["pullRequests"]["totalCount"] = 4
+doc[0]["data"]["repository"]["pullRequests"]["totalCount"] = 7
+doc[1]["data"]["repository"]["pullRequests"]["totalCount"] = 7
 json.dump(doc, open(sys.argv[1], "w"))
 PY2
 run_tracked "$open_zeta"
 assert_eq "case 13: PR totalCount mismatch: exit 1" "1" "$rc"
-assert_contains "case 13: PR mismatch names the repo and counts" "$err" "acme/zeta: collected 3 merged pull request(s) but totalCount is 4"
+assert_contains "case 13: PR mismatch names the repo and counts" "$err" "acme/zeta: collected 6 merged pull request(s) but totalCount is 7"
 
 # =====================================================================
 # Case 11: gh exits non-zero on graphql (no fixture present) -> exit 1.

@@ -143,7 +143,11 @@ script with a test.
    one part of its body: lines that start with `Papercuts:`. A PR opened
    straight from a cluster, with no tracking issue, is tracked this way: the
    session that opens it writes a line such as `Papercuts: pc_<id>, pc_<id>`
-   into the PR body. Those entries carry `kind: pull_request` and
+   into the PR body. The label may be bulleted or bold (`- **Papercuts:**`),
+   and a bare label may carry its ids as the bullet list under it, the layout
+   filed issues use for their source papercuts; the accepted forms are listed
+   in `papercut_tracked.py`'s docstring. A label inside a fenced code block is
+   an example, not a declaration, and is not read. Those entries carry `kind: pull_request` and
    `state: MERGED`; issue entries carry `kind: issue`. Consumers that ask "is
    this id on an open issue?" filter on `state == "OPEN"`, so a merged-PR entry
    never counts as one.

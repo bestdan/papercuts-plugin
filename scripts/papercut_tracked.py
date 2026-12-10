@@ -15,15 +15,30 @@ listed: a merged PR that declares a papercut is the evidence
 papercut_fixed.py resolves it on, for a PR opened with no tracking issue. An
 open PR is not indexed; it is not evidence of a fix.
 
-A PR declares the papercuts it fixes on a `Papercuts:` line in its body --
-the line starts with `Papercuts:` (any case, leading whitespace allowed) and
-lists ids, full or 8-character, separated however the author likes. Only
-those lines are read, never the rest of the body and never comments. An
-issue's whole text is grepped because an issue exists to track its papercuts;
-a PR body quotes ids for every other reason too -- an example in a tooling
-PR, a "not resolved by this PR" note -- and the first run against the real
-repos found only such mentions, every one of which a full-body grep would
-have resolved as `fixed`.
+A PR declares the papercuts it fixes under a `Papercuts:` label in its body,
+with ids full or 8-character. The label is matched in any case, after
+optional leading whitespace and an optional list marker (`-`, `*`, `+`), with
+optional bold or underline markup around it. These all count:
+
+    Papercuts: pc_1234abcd, pc_5678ef90
+    - **Papercuts:** pc_1234abcd
+    **Papercuts**: pc_1234abcd
+    Papercuts:
+
+    - pc_1234abcd -- the alpha widget breaks on save
+    - pc_5678ef90
+
+Ids are read from the label's own line and, when that line holds nothing
+after the label, from the bullet lines under it: blank lines may come before
+the first bullet, and the list ends at the first line that is not a bullet.
+Nothing else in the body is read, nor any comment, and a label inside a
+fenced code block (``` or ~~~) is not a declaration -- it is an example. An
+issue's whole text is grepped because an
+issue exists to track its papercuts; a PR body quotes ids for every other
+reason too -- an example in a tooling PR, a "not resolved by this PR" note.
+The first run against the real repos found only such mentions, and a
+full-body grep would have resolved three of them as `fixed` (design doc
+§4.0).
 
 There is no search pass. A full listing already carries every prefix a
 consolidated id lives under (in a body or a comment), so there is nothing a
@@ -82,7 +97,12 @@ import subprocess
 import sys
 
 PREFIX_RE = re.compile(r"pc_([0-9a-f]{8})")
-PAPERCUTS_LINE_RE = re.compile(r"^[ \t]*papercuts:(.*)$", re.IGNORECASE | re.MULTILINE)
+PAPERCUTS_LINE_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?papercuts(?:\*\*|__)?:(?:\*\*|__)?(.*)$",
+    re.IGNORECASE,
+)
+BULLET_RE = re.compile(r"^[ \t]*[-*+][ \t]+(.*)$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 OPEN_ID_RE = re.compile(r"^pc_([0-9a-f]{8})")
 
 QUERY = """\
@@ -279,9 +299,45 @@ def _extract_prefixes(text, open_prefixes):
 
 
 def declared_papercuts(body):
-    """The text of every `Papercuts:` line in a PR body, joined -- the only
-    part of a PR body the index reads."""
-    return "\n".join(PAPERCUTS_LINE_RE.findall(body or ""))
+    """The declared text of a PR body, joined -- the only part of a PR body
+    the index reads: what follows each `Papercuts:` label outside a fenced
+    code block, and, under a bare label, its bullet list (module docstring).
+
+    Fences follow CommonMark's closing rule: a fence closes only on a line of
+    the same character, at least as long as the opener, with nothing after it.
+    An unclosed fence runs to the end of the body, which errs toward not
+    resolving."""
+    declared = []
+    fence = None
+    # None: not under a label; "await": a bare label, its list not begun;
+    # "list": inside the list under a bare label.
+    under = None
+    for line in (body or "").splitlines():
+        opener = FENCE_RE.match(line)
+        if fence is not None:
+            if opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= len(fence) and not line[opener.end() :].strip():
+                fence = None
+            continue
+        if opener:
+            fence = opener.group(1)
+            under = None
+            continue
+        label = PAPERCUTS_LINE_RE.match(line)
+        if label:
+            rest = label.group(1)
+            declared.append(rest)
+            under = None if rest.strip() else "await"
+            continue
+        if under is not None:
+            bullet = BULLET_RE.match(line)
+            if bullet:
+                declared.append(bullet.group(1))
+                under = "list"
+            elif not line.strip() and under == "await":
+                pass
+            else:
+                under = None
+    return "\n".join(declared)
 
 
 def build_index(repos, open_prefixes):
