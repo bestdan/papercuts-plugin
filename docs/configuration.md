@@ -254,20 +254,20 @@ environment rather than re-declared.
 
 ### Backstop sweep — `papercut-sweep.sh`
 
-| Variable                      | Default                                  | What it does                                                                                                                                                         |
-| ----------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PAPERCUT_ANCHORS_DIR`        | `~/.claude/papercuts/anchors`            | The sidecars the sweep examines, deletes once processed, and prunes.                                                                                                 |
-| `PAPERCUT_PROCESSED_DIR`      | `~/.claude/papercuts/processed`          | Idempotency markers. The same directory capture uses.                                                                                                                |
-| `PAPERCUT_PROJECTS_DIR`       | `~/.claude/projects`                     | Transcript search root.                                                                                                                                              |
-| `PAPERCUT_SWEEP_QUIET_HOURS`  | `24`                                     | How long an anchors file **and** its transcript must be untouched before the sweep acts on that session.                                                             |
-| `PAPERCUT_ANCHOR_TTL_DAYS`    | `7`                                      | How long a transcript-less anchors file survives before the sweep prunes it.                                                                                         |
-| `PAPERCUT_SWEEP_MAX_SESSIONS` | `5`                                      | Bound on non-self anchors files examined per run.                                                                                                                    |
-| `PAPERCUT_CAPTURE_CMD`        | `scripts/papercut-capture.sh`            | The capture seam the sweep drives.                                                                                                                                   |
-| `PAPERCUT_REVIEW_FILE`        | `~/.claude/papercuts/scrub-review.jsonl` | The scrub-review sidecar the sweep prunes. Pruned on every run, not only when an anchors file exists.                                                                |
-| `PAPERCUT_REVIEW_TTL_DAYS`    | `30`                                     | How long an individual scrub-review entry survives. Longer than the anchor TTL on purpose: the point is reconstructing a record **after** it was flushed.            |
-| `PAPERCUT_TMP_TTL_MINUTES`    | `60`                                     | Age at which a killed capture's leftover temp files are removed from `$TMPDIR`. Keep it well above `PAPERCUT_EXTRACTOR_TIMEOUT`, or a live run could lose its files. |
-| `PAPERCUT_LOG`                | `~/.claude/papercuts/capture.log`        | The same metadata log capture writes.                                                                                                                                |
-| `PAPERCUT_LOG_MAX_BYTES`      | `1048576`                                | Size cap for that log.                                                                                                                                               |
+| Variable                      | Default                                  | What it does                                                                                                                                              |
+| ----------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PAPERCUT_ANCHORS_DIR`        | `~/.claude/papercuts/anchors`            | The sidecars the sweep examines, deletes once processed, and prunes.                                                                                      |
+| `PAPERCUT_PROCESSED_DIR`      | `~/.claude/papercuts/processed`          | Idempotency markers. The same directory capture uses.                                                                                                     |
+| `PAPERCUT_PROJECTS_DIR`       | `~/.claude/projects`                     | Transcript search root.                                                                                                                                   |
+| `PAPERCUT_SWEEP_QUIET_HOURS`  | `24`                                     | How long an anchors file **and** its transcript must be untouched before the sweep acts on that session.                                                  |
+| `PAPERCUT_ANCHOR_TTL_DAYS`    | `7`                                      | How long a transcript-less anchors file survives before the sweep prunes it.                                                                              |
+| `PAPERCUT_SWEEP_MAX_SESSIONS` | `5`                                      | Bound on non-self anchors files examined per run.                                                                                                         |
+| `PAPERCUT_CAPTURE_CMD`        | `scripts/papercut-capture.sh`            | The capture seam the sweep drives.                                                                                                                        |
+| `PAPERCUT_REVIEW_FILE`        | `~/.claude/papercuts/scrub-review.jsonl` | The scrub-review sidecar the sweep prunes. Pruned on every run, not only when an anchors file exists.                                                     |
+| `PAPERCUT_REVIEW_TTL_DAYS`    | `30`                                     | How long an individual scrub-review entry survives. Longer than the anchor TTL on purpose: the point is reconstructing a record **after** it was flushed. |
+| `PAPERCUT_TMP_TTL_MINUTES`    | `60`                                     | Age at which a killed capture's leftover temp files are removed from `$TMPDIR`. Files as new as a run that is still alive are kept whatever their age.    |
+| `PAPERCUT_LOG`                | `~/.claude/papercuts/capture.log`        | The same metadata log capture writes.                                                                                                                     |
+| `PAPERCUT_LOG_MAX_BYTES`      | `1048576`                                | Size cap for that log.                                                                                                                                    |
 
 The sweep also logs `abandoned reason=no-outcome` for a capture that was killed
 before it logged how it ended.

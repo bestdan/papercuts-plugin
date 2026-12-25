@@ -98,14 +98,25 @@ fake_session='bash "$1" --detach <"$2"; touch "$3"; sleep 30'
 
 # --- 1. The session is killed during extraction; the record still lands. ----
 new_case parent-killed
-in_group env TMPDIR="$dir/tmp" bash -c "$fake_session" _ "$capture" "$dir/payload.json" "$dir/hook-returned"
+# The session's directory goes too, as when a worktree is torn down.
+mkdir "$dir/worktree"
+cat >"$dir/append-in-cwd" <<STUB
+#!/usr/bin/env bash
+pwd -P >"$dir/cwd"
+exec "$dir/append" "\$@"
+STUB
+chmod +x "$dir/append-in-cwd"
+in_group env TMPDIR="$dir/tmp" PAPERCUT_APPEND_CMD="$dir/append-in-cwd" \
+  bash -c "cd '$dir/worktree'; $fake_session" _ "$capture" "$dir/payload.json" "$dir/hook-returned"
 check "hook returns while the extractor is still running" wait_for test -e "$dir/hook-returned"
 check "extraction starts" wait_for test -e "$dir/started"
 kill -9 -"$group"
 wait "$group" 2>/dev/null
+rmdir "$dir/worktree"
 touch "$dir/release"
 check "session killed during extraction: record is still appended" wait_for grep -q '"title": *"survived"' "$dir/spool.jsonl"
 check "session killed during extraction: outcome logged" wait_for logged "accept reason=appended"
+check "capture does not run in the session's directory" grep -qx / "$dir/cwd"
 
 # --- 2. Same, but the host kills the whole cgroup, as T3 Code does. ---------
 # setsid alone does not survive this one.
@@ -127,14 +138,15 @@ fi
 
 # --- 3. The choice of scope or plain setsid, without needing systemd. -------
 if [ "$(uname)" = "Linux" ]; then
-  for mode in works broken; do
+  for mode in works broken dies-after-probe; do
     new_case "systemd-run-$mode"
     touch "$dir/release"
     cat >"$dir/bin/systemd-run" <<STUB
 #!/usr/bin/env bash
-[ "$mode" = works ] || exit 1
+[ "$mode" != broken ] || exit 1
 while [ "\${1#--}" != "\$1" ]; do shift; done
 [ "\$1" = true ] || touch "$dir/scoped"
+[ "\$1" = true ] || [ "$mode" = works ] || exit 1
 exec "\$@"
 STUB
     chmod +x "$dir/bin/systemd-run"
@@ -161,8 +173,8 @@ kill -9 -"$group"
 wait "$group" 2>/dev/null
 mkdir "$dir/tmp/papercut-extractor.AbC123"
 touch "$dir/tmp/papercut-extractor.AbC123/transcript.jsonl"
+: >"$dir/tmp/papercut-capture.notes"
 age_temp "$dir/tmp"
-: >"$dir/tmp/unrelated"
 check "SIGKILL leaves the run's temp files behind (precondition)" test "$(temp_count)" -eq 5
 
 # The live run shares the dead one's state, under another session id.
@@ -174,9 +186,14 @@ wait_for test -e "$dir/started"
 run_sweep
 check "next session start: abandoned run is reported" logged "abandoned reason=no-outcome session=killed accepted="
 check "next session start: live run is not reported" not_logged "no-outcome session=live"
-check "next session start: dead run's files gone, live run's and unrelated kept" test "$(temp_count)" -eq 4
+check "next session start: dead run's files gone, live run's and a near-miss name kept" test "$(temp_count)" -eq 4
 run_sweep
 check "an abandoned run is reported once" test "$(grep -c 'no-outcome' "$dir/capture.log")" -eq 1
+# As after a suspend: the live run is now older than the limit itself.
+age_temp "$dir/tmp"
+age_temp "$dir/processed"
+run_sweep
+check "a live run older than the limit keeps its files" test "$(temp_count)" -eq 4
 touch "$dir/release"
 wait "$live"
 check "the live run then finishes normally" logged "accept reason=appended session=live"

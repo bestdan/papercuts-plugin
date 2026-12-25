@@ -150,8 +150,11 @@ seconds of their scope stopping. So the hook starts a scope of its own and moves
 there. The hook is synchronous for the same reason: it returns, in well under a
 second, only once the work has moved, so the session cannot end first. Without
 a systemd user manager the capture gets a new session only, and a host that
-destroys its whole container or PID namespace still kills it. The sweep then
-reports the run as abandoned.
+destroys its whole container or PID namespace still kills it. So does logging
+out of a machine without systemd lingering, which stops the user manager and
+every scope under it. The sweep then reports the run as abandoned. Captures the
+sweep itself drives do not detach: they run one at a time inside the new
+session, and if that session is killed a later sweep retries them.
 
 **Denylist matching happens before redaction, and on `fix_url` too.** Matching
 the post-redaction text would let a literal that the built-in patterns

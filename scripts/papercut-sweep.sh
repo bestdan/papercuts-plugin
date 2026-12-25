@@ -69,10 +69,7 @@
 #                               reconstructs a record's plaintext after a
 #                               flush, not just bridges a crash)
 #   PAPERCUT_TMP_TTL_MINUTES    age at which a capture's leftover temp files
-#                               are removed, minutes (default 60). Must exceed
-#                               the longest possible run, which
-#                               PAPERCUT_EXTRACTOR_TIMEOUT bounds (default 120
-#                               seconds), or a live run could lose its files.
+#                               are removed, minutes (default 60)
 #
 # Fail-silent: any error anywhere must not disrupt SessionStart. No model
 # call of its own -- capture invokes the extractor.

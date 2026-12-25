@@ -91,6 +91,8 @@ log() {
 
 # Tells papercut_detach.py that this process is running in its new home.
 if [ "${1:-}" = "--worker" ]; then
+  # A caller that stopped waiting has closed its end; that must not kill us.
+  (trap '' PIPE; printf . >&3) 2>/dev/null
   exec 3>&-
 fi
 

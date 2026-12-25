@@ -12,9 +12,14 @@ user manager answers, the command also moves into a transient scope of its own.
 stdin and open descriptors. Anywhere else (macOS, containers) setsid is all
 there is.
 
-COMMAND is given descriptor 3 and must close it once it is running. The caller
-waits for that, briefly, so the hook does not return -- letting the host tear
-the session down -- while COMMAND is still inside the host's cgroup.
+COMMAND is given descriptor 3 and must write a byte to it, then close it, once
+it is running. The caller waits for that, briefly, so the hook does not return
+-- letting the host tear the session down -- while COMMAND is still inside the
+host's cgroup. End of file with no byte means the start failed: it is retried
+without the scope.
+
+COMMAND runs in `/`, because the session's own directory may be a worktree that
+is removed when the session ends.
 
 Exits non-zero only if nothing was started, so the caller can run it inline.
 """
@@ -24,6 +29,7 @@ import select
 import shutil
 import subprocess
 import sys
+import time
 
 # Claude Code gives all SessionEnd hooks 1.5 seconds, and a plugin's own
 # `timeout` does not raise that.
@@ -48,8 +54,9 @@ def scope_available():
     return probe.returncode == 0
 
 
-def run_child(command, ready_fd):
+def run_child(command, ready_fd, try_scope):
     os.setsid()
+    os.chdir("/")
     # Claude Code waits on a hook's output pipes; holding them would stall exit.
     devnull = os.open(os.devnull, os.O_WRONLY)
     os.dup2(devnull, 1)
@@ -57,26 +64,39 @@ def run_child(command, ready_fd):
     if ready_fd != 3:
         os.dup2(ready_fd, 3)
         os.close(ready_fd)
-    prefix = SCOPE if scope_available() else []
+    prefix = SCOPE if try_scope and scope_available() else []
     # Set after the probe, which must not inherit it.
     os.set_inheritable(3, True)
     os.execvp((prefix + command)[0], prefix + command)
+
+
+def start(command, try_scope, deadline):
+    """False only if the child is known to have died before COMMAND ran."""
+    read_fd, write_fd = os.pipe()
+    if os.fork() == 0:
+        try:
+            os.close(read_fd)
+            run_child(command, write_fd, try_scope)
+        finally:
+            os._exit(1)
+    os.close(write_fd)
+    try:
+        wait = max(0, deadline - time.monotonic())
+        if not select.select([read_fd], [], [], wait)[0]:
+            return True  # slow, not dead: starting it again would run it twice
+        return os.read(read_fd, 1) != b""
+    finally:
+        os.close(read_fd)
 
 
 def main():
     command = sys.argv[1:]
     if not command:
         return 2
-    read_fd, write_fd = os.pipe()
-    if os.fork() == 0:
-        try:
-            os.close(read_fd)
-            run_child(command, write_fd)
-        finally:
-            os._exit(1)
-    os.close(write_fd)
-    select.select([read_fd], [], [], READY_WAIT_SECS)
-    return 0
+    deadline = time.monotonic() + READY_WAIT_SECS
+    if start(command, True, deadline) or start(command, False, deadline):
+        return 0
+    return 1
 
 
 if __name__ == "__main__":
