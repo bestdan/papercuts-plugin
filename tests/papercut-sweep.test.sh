@@ -32,7 +32,7 @@ fail_test() {
 new_env() {
   counter=$((counter + 1))
   env_dir="$workdir/case-$counter"
-  mkdir -p "$env_dir/anchors" "$env_dir/processed" "$env_dir/projects" "$env_dir/captured"
+  mkdir -p "$env_dir/anchors" "$env_dir/processed" "$env_dir/projects" "$env_dir/captured" "$env_dir/tmp"
 }
 
 # The gate derives its profile from the REAL hostname; on a host matching a
@@ -90,7 +90,9 @@ run_sweep() {
   shift 2
   local payload
   payload=$(printf '{"session_id":"%s"}' "$own")
+  # TMPDIR: the sweep deletes old capture files there, so never the real one.
   env \
+    TMPDIR="$dir/tmp" \
     PAPERCUT_ANCHORS_DIR="$dir/anchors" \
     PAPERCUT_PROCESSED_DIR="$dir/processed" \
     PAPERCUT_PROJECTS_DIR="$dir/projects" \

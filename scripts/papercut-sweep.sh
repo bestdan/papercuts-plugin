@@ -4,6 +4,8 @@
 # (task 3, papercut-anchor.sh). Also owns the anchors sidecar lifecycle:
 # deletes a sidecar once its session is confirmed processed, and prunes stale
 # sidecars whose transcript is gone.
+# It also reports captures that were killed before logging an outcome, and
+# removes the temp files they left (papercut_reap.py).
 #
 # The live-session race: an anchors file with no processed marker describes
 # every CURRENTLY RUNNING session with friction, not just dead ones. Naively
@@ -66,6 +68,11 @@
 #                               PAPERCUT_ANCHOR_TTL_DAYS since this sidecar
 #                               reconstructs a record's plaintext after a
 #                               flush, not just bridges a crash)
+#   PAPERCUT_TMP_TTL_MINUTES    age at which a capture's leftover temp files
+#                               are removed, minutes (default 60). Must exceed
+#                               the longest possible run, which
+#                               PAPERCUT_EXTRACTOR_TIMEOUT bounds (default 120
+#                               seconds), or a live run could lose its files.
 #
 # Fail-silent: any error anywhere must not disrupt SessionStart. No model
 # call of its own -- capture invokes the extractor.
@@ -111,6 +118,7 @@ capture_cmd="${PAPERCUT_CAPTURE_CMD:-$script_dir/papercut-capture.sh}"
 # must match so both scripts agree on where the sidecar lives.
 review_file="${PAPERCUT_REVIEW_FILE:-$HOME/.claude/papercuts/scrub-review.jsonl}"
 review_ttl_days="${PAPERCUT_REVIEW_TTL_DAYS:-30}"
+tmp_ttl_minutes="${PAPERCUT_TMP_TTL_MINUTES:-60}"
 
 # Sanitize the numeric overrides: a non-integer value would make the arithmetic
 # below abort under `set -u` (bash treats the token as an unset variable name),
@@ -119,6 +127,7 @@ review_ttl_days="${PAPERCUT_REVIEW_TTL_DAYS:-30}"
 [[ $ttl_days =~ ^[0-9]+$ ]] || ttl_days=7
 [[ $max_sessions =~ ^[0-9]+$ ]] || max_sessions=5
 [[ $review_ttl_days =~ ^[0-9]+$ ]] || review_ttl_days=30
+[[ $tmp_ttl_minutes =~ ^[0-9]+$ ]] || tmp_ttl_minutes=60
 
 # prune_review_sidecar rewrites the scrub-review sidecar in place, dropping
 # entries older than PAPERCUT_REVIEW_TTL_DAYS (default 30 -- longer than the
@@ -251,6 +260,11 @@ review_pruned="$(prune_review_sidecar "$review_file" "$review_ttl_days")"
 if [ "$review_pruned" -gt 0 ]; then
   log "prune reason=review-sidecar-ttl count=$review_pruned"
 fi
+
+# Before the early exit below: a killed capture need not have left anchors.
+while IFS= read -r finding; do
+  [ -n "$finding" ] && log "$finding"
+done < <(python3 "$script_dir/papercut_reap.py" "$processed_dir" "${TMPDIR:-/tmp}" "$tmp_ttl_minutes" 2>/dev/null)
 
 [ -d "$anchors_dir" ] || exit 0
 

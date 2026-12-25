@@ -8,6 +8,12 @@
 # logging. It never writes transcript content or raw extractor output to
 # disk outside the transcript's own temp copy.
 #
+# Modes:
+#   --detach   what hooks.json runs. Hands the hook payload to a copy of this
+#              script that outlives the session, and returns at once.
+#   --worker   that copy. Started only by papercut_detach.py.
+#   (none)     the whole capture in this process; the sweep runs it this way.
+#
 # Env overrides (all state paths are overridable so tests never touch real
 # ~/.claude):
 #   PAPERCUT_EXTRACTOR_RUN     recursion guard. Set by the (future) extractor
@@ -83,8 +89,24 @@ log() {
   printf '%s [papercut-capture] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >>"$log_file"
 }
 
+# Tells papercut_detach.py that this process is running in its new home.
+if [ "${1:-}" = "--worker" ]; then
+  exec 3>&-
+fi
+
 # --- 2. Parse stdin JSON. ----------------------------------------------------
 input_json="$(cat)"
+
+# --- 2a. Detach. A capture takes 10-25 seconds, and some hosts SIGKILL
+# everything the session started within a second of it ending. Falls through to
+# an inline run if nothing could be started.
+if [ "${1:-}" = "--detach" ]; then
+  if printf '%s' "$input_json" | python3 "$script_dir/papercut_detach.py" \
+    bash "$script_dir/papercut-capture.sh" --worker 2>/dev/null; then
+    exit 0
+  fi
+  log "detach-failed running=inline"
+fi
 
 transcript_path=$(printf '%s' "$input_json" | jq -r '.transcript_path // empty' 2>/dev/null)
 session_id=$(printf '%s' "$input_json" | jq -r '.session_id // empty' 2>/dev/null)
@@ -153,6 +175,23 @@ except OSError:
   log "skip reason=session-lock-busy session=$session_safe"
   exit 0
 fi
+
+# --- 3a-bis. Outcome tracking. inflight_file exists from "accept" until an
+# outcome is logged. A run that dies in between leaves it, and whoever next
+# holds this session's lock (a re-fire here, or the sweep via papercut_reap.py)
+# reports the run as abandoned. Deliberately NOT removed by the EXIT trap: a
+# run ended by SIGTERM logs no outcome either.
+inflight_file="$processed_dir/${session_key}.inflight"
+if [ -f "$inflight_file" ]; then
+  log "abandoned reason=no-outcome $(head -c 200 "$inflight_file" 2>/dev/null | tr -c 'A-Za-z0-9:_= -' '_')"
+  rm -f "$inflight_file" 2>/dev/null
+fi
+
+# log_outcome logs how an accepted run ended. Every exit after "accept" uses it.
+log_outcome() {
+  log "$1"
+  rm -f "$inflight_file" 2>/dev/null
+}
 
 # --- 3b. Copy the transcript to a private temp file BEFORE hashing, and
 # always clean it up. Hashing (and every later read) is done against this
@@ -244,6 +283,7 @@ if [ "$is_nontrivial" -eq 0 ]; then
   write_marker
   exit 0
 fi
+printf 'session=%s accepted=%s' "$session_safe" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$inflight_file" 2>/dev/null
 log "accept reason=non-trivial session=$session_safe human_turns=$human_turns tool_errors=$tool_errors denials=$denials min_turns=$min_turns"
 
 # --- 5. Atomic concurrency cap: 2 flock slots, non-blocking. ----------------
@@ -288,7 +328,7 @@ except OSError:
 fi
 
 if [ -z "$slot" ]; then
-  log "skip reason=capture-slots-busy session=$session_safe"
+  log_outcome "skip reason=capture-slots-busy session=$session_safe"
   exit 0
 fi
 
@@ -351,7 +391,7 @@ if [ "$extractor_rc" -ne 0 ]; then
   # error). Do NOT write the processed marker — otherwise the transcript hash
   # is recorded and every retry skips as unchanged, so the papercut is never
   # emitted. Leaving the marker unwritten lets the next SessionEnd re-run it.
-  log "skip reason=extractor-failed session=$session_safe rc=$extractor_rc err=$extractor_err"
+  log_outcome "skip reason=extractor-failed session=$session_safe rc=$extractor_rc err=$extractor_err"
   exit 0
 fi
 
@@ -370,7 +410,7 @@ if printf '%s' "$extractor_output" | $append_cmd \
   --repo "$repo_name" >/dev/null 2>"$append_err_file"; then
   # Success (records appended, or an empty extractor array = "nothing found").
   # Only here do we mark the transcript processed so an identical re-fire skips.
-  log "accept reason=appended session=$session_safe"
+  log_outcome "accept reason=appended session=$session_safe"
 
   # Scrub-review sidecar write failure: the gate never fails the append over
   # this (the record already landed in the spool), so the only trace is its
@@ -411,6 +451,6 @@ else
   # Gate rejection can be transient too (e.g. flaky model output that a retry
   # would fix), so do NOT mark — a later fire on the same bytes retries.
   rm -f "$append_err_file" 2>/dev/null
-  log "skip reason=gate-rejected session=$session_safe"
+  log_outcome "skip reason=gate-rejected session=$session_safe"
 fi
 exit 0

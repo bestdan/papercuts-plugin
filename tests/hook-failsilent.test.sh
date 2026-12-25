@@ -42,7 +42,9 @@ garbage() {
 run_hook() {
   local label="$1" script="$2" kind="$3" dir rc
   dir="$(new_dir)"
+  mkdir "$dir/tmp"
   local env_args=(
+    TMPDIR="$dir/tmp" # the sweep deletes old capture files there
     PAPERCUT_ANCHORS_DIR="$dir/anchors"
     PAPERCUT_PROCESSED_DIR="$dir/processed"
     PAPERCUT_PROJECTS_DIR="$dir/projects"

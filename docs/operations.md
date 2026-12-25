@@ -44,6 +44,21 @@ It pretty-prints the current spool plus every stray `spool.batch.*` file,
 finishes with a count, and claims nothing, publishes nothing, and writes no
 throttle stamp.
 
+## Check that captures finish
+
+Every capture that passes the pre-filter logs `accept reason=non-trivial`, then
+one outcome. A run that was killed first is logged later as `abandoned`, by the
+next session start or by the next capture of the same session.
+
+```sh
+grep -c 'accept reason=non-trivial' ~/.claude/papercuts/capture.log
+grep -c 'abandoned reason=no-outcome' ~/.claude/papercuts/capture.log
+```
+
+Abandoned runs should be rare. If they are not, something is killing captures
+in spite of the detach: see
+[architecture.md](architecture.md#load-bearing-decisions).
+
 ## Recover quarantined lines
 
 A line the flusher cannot use is written to

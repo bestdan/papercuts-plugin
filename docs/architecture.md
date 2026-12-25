@@ -59,6 +59,11 @@ anchors path and the scrub-review sidecar path to the steps below it. Writes
 the processed marker only on success or on a definitive "nothing found" — never
 after a failure, so a failure retries.
 
+**`scripts/papercut_detach.py` — outliving the session.** `SessionEnd` runs
+capture with `--detach`, which hands the work to a copy of the script in a new
+session and, where a systemd user manager answers, a scope of its own. See
+[the decision below](#load-bearing-decisions).
+
 **`scripts/extractor-run.sh` — the model call, bounded.** Runs the compactor,
 then a tool-less `claude -p --model haiku` with a JSON schema, under a process-
 group watchdog, and pipes the result to the gate. Emits short content-free
@@ -80,8 +85,9 @@ instant it happens.
 
 **`scripts/papercut-sweep.sh` — the backstop.** Rescues sessions that left
 anchors but never fired a clean session end, by driving capture for them
-directly. Also owns the anchors sidecar lifecycle and prunes the scrub-review
-sidecar. See [the residual-risk section](#residual-risk-the-sweep-backstop).
+directly. Also owns the anchors sidecar lifecycle, prunes the scrub-review
+sidecar, and, through `scripts/papercut_reap.py`, reports captures that were
+killed before logging an outcome and removes their temp files. See [the residual-risk section](#residual-risk-the-sweep-backstop).
 
 **`scripts/papercut-flush.sh` — the flusher.** Claim, group by month,
 quarantine, publish, stamp. The only component with write access to the ledger,
@@ -134,6 +140,18 @@ every turn. Anchors buy the same property that mattered (acute friction
 survives budget trimming, and survives a session that never ends cleanly)
 while extraction stays single-pass. That trades a guaranteed duplicate every
 turn for a rare, bounded one.
+
+**Capture leaves the session's cgroup, not just its process group.** A capture
+takes 10 to 25 seconds, and the host can be gone in one. T3 Code runs each
+session in a systemd scope and closes it by writing to `cgroup.kill`, which is
+SIGKILL to every member: no trap runs, and `setsid` or `nohup` does not help.
+Measured on one machine, 245 of 251 lost captures were accepted within five
+seconds of their scope stopping. So the hook starts a scope of its own and moves
+there. The hook is synchronous for the same reason: it returns, in well under a
+second, only once the work has moved, so the session cannot end first. Without
+a systemd user manager the capture gets a new session only, and a host that
+destroys its whole container or PID namespace still kills it. The sweep then
+reports the run as abandoned.
 
 **Denylist matching happens before redaction, and on `fix_url` too.** Matching
 the post-redaction text would let a literal that the built-in patterns
