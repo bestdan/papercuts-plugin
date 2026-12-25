@@ -151,6 +151,10 @@ installed plugin directory with them present. So the production wiring in
 `agents/settings.json` ports across verbatim — `async: true` on all five entries,
 `timeout: 5` on the two anchor entries, `timeout: 180` on `SessionEnd`.
 
+`SessionEnd` has since changed: it is synchronous and runs capture with
+`--detach`. `async: true` does not let a hook outlive a host that kills the
+session's processes.
+
 ### `${CLAUDE_PLUGIN_ROOT}` in a SKILL.md is substituted at skill-load time
 
 Inside a plugin's `SKILL.md` the variable is replaced with the **absolute

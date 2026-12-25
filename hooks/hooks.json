@@ -46,9 +46,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/papercut-capture.sh",
-            "async": true,
-            "timeout": 180
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/papercut-capture.sh --detach",
+            "timeout": 5
           }
         ]
       }

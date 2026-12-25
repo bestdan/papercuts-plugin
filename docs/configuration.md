@@ -265,8 +265,12 @@ environment rather than re-declared.
 | `PAPERCUT_CAPTURE_CMD`        | `scripts/papercut-capture.sh`            | The capture seam the sweep drives.                                                                                                                        |
 | `PAPERCUT_REVIEW_FILE`        | `~/.claude/papercuts/scrub-review.jsonl` | The scrub-review sidecar the sweep prunes. Pruned on every run, not only when an anchors file exists.                                                     |
 | `PAPERCUT_REVIEW_TTL_DAYS`    | `30`                                     | How long an individual scrub-review entry survives. Longer than the anchor TTL on purpose: the point is reconstructing a record **after** it was flushed. |
+| `PAPERCUT_TMP_TTL_MINUTES`    | `60`                                     | Age at which a killed capture's leftover temp files are removed from `$TMPDIR`. Files as new as a run that is still alive are kept whatever their age.    |
 | `PAPERCUT_LOG`                | `~/.claude/papercuts/capture.log`        | The same metadata log capture writes.                                                                                                                     |
 | `PAPERCUT_LOG_MAX_BYTES`      | `1048576`                                | Size cap for that log.                                                                                                                                    |
+
+The sweep also logs `abandoned reason=no-outcome` for a capture that was killed
+before it logged how it ended.
 
 The sweep is at-least-once, not duplicate-free. It cannot prove a resumable
 transcript is final, only that it looks quiet — a session swept as done and

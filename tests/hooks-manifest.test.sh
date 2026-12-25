@@ -128,7 +128,10 @@ expect_attrs 'Notification|papercut-anchor.sh|True|5'
 expect_attrs 'PostToolUseFailure|papercut-anchor.sh|True|5'
 expect_attrs 'SessionStart|papercut-flush.sh|True|'
 expect_attrs 'SessionStart|papercut-sweep.sh|True|'
-expect_attrs 'SessionEnd|papercut-capture.sh|True|180'
+# Synchronous on purpose: --detach returns once the work has left the session,
+# and the session must not end before that.
+expect_attrs 'SessionEnd|papercut-capture.sh|False|5'
+expect_entry SessionEnd "$prefix"'scripts/papercut-capture.sh --detach'
 
 # --- 5. no leftover dotfiles-checkout path anywhere in the tracked tree ----
 # The needle is assembled at runtime so this suite is not itself a hit.
