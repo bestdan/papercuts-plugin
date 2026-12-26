@@ -53,6 +53,9 @@ behavior is intended, not just one showing the old test still passes.
   with an optional scope: `fix(gate): ...`.
 - Explain _why_ in the message, not _what_ — the diff already says what.
 - The suite must pass, and `dprint check` must be clean.
+- Raise `version` in both `.claude-plugin/plugin.json` and
+  `.claude-plugin/marketplace.json` when a change should reach installed copies.
+  `claude plugin update` keeps the cached copy while the version is unchanged.
 
 ## Internal notes
 
